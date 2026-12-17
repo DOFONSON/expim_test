@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from . import store
+from .table_views import build_tables, table_parameters
 
 
 ROOT = Path(__file__).parent
@@ -93,6 +94,9 @@ def create_app(database_path=None):
 
     def dashboard(request, start=None, end=None, *, status_code=200, error=None, entry=None, form=None, saved=None):
         data = store.report(db_path, start, end)
+        params = table_parameters(request.query_params)
+        index_path = request.url_for("index").path
+        today = date.today().isoformat()
         data["chart_max"] = max((row["revenue"] for row in data["by_platform"]), default=0) or 1
         data["expense_max"] = max((data["totals"][kind] for kind in store.EXPENSES), default=0) or 1
         return templates.TemplateResponse(
@@ -100,6 +104,10 @@ def create_app(database_path=None):
             name="dashboard.html",
             context={
                 **data, "platforms": PLATFORMS, "expense_labels": EXPENSE_LABELS,
+                "tables": build_tables(data, params, index_path), "table_params": params,
+                "max_operation_date": today,
+                "default_operation_date": min(data["period"]["end"], today),
+                "all_periods_url": f"{index_path}?{urlencode(params)}" if params else index_path,
                 "error": error, "entry": entry, "form": form or {}, "saved": saved,
             },
             status_code=status_code,
@@ -134,8 +142,11 @@ def create_app(database_path=None):
             return dashboard(
                 request, start, end, error=str(exc), status_code=422, entry=kind, form=form.model_dump()
             )
-        query = urlencode({"start": min(start or day, day), "end": max(end or day, day), "saved": kind})
-        return RedirectResponse(f"/?{query}", status_code=303)
+        query = urlencode({
+            **table_parameters(request.query_params),
+            "start": min(start or day, day), "end": max(end or day, day), "saved": kind,
+        })
+        return RedirectResponse(f"{request.url_for('index').path}?{query}", status_code=303)
 
     return app
 

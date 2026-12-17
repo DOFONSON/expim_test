@@ -1,6 +1,7 @@
 import sqlite3
 from collections import defaultdict, deque
 from contextlib import contextmanager
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -99,6 +100,9 @@ def rebuild_fifo(db, product_id):
 
 
 def post_entry(path, kind, product_id, day, quantity, unit_amount, platform=None, expenses=(0, 0, 0)):
+    limit = date.today()
+    if date.fromisoformat(day) > limit:
+        raise PostingError(f"Дата операции не может быть позже сегодняшнего дня ({limit:%d.%m.%Y}).")
     with transaction(path, write=True) as db:
         if db.execute("SELECT id FROM products WHERE id = ?", (product_id,)).fetchone() is None:
             raise PostingError("Выберите товар из справочника.")
@@ -114,31 +118,106 @@ def initialize(path):
     with transaction(path) as db:
         db.executescript(SCHEMA_SQL)
     with transaction(path, write=True) as db:
-        if db.execute("SELECT 1 FROM products LIMIT 1").fetchone():
-            return
-        db.executemany("INSERT INTO products VALUES (?, ?, ?)", [(1, "EXP-A", "Товар А"), (2, "EXP-B", "Товар Б")])
-        db.executemany(
-            "INSERT INTO marketplace_accounts VALUES (?, ?, ?)",
-            [(1, "Ozon", "ozon-demo"), (2, "Wildberries", "wb-demo")],
+        if not db.execute("SELECT 1 FROM products LIMIT 1").fetchone():
+            seed_original_demo(db)
+        seed_extended_demo(db)
+
+
+def seed_original_demo(db):
+    db.executemany("INSERT INTO products VALUES (?, ?, ?)", [(1, "EXP-A", "Товар А"), (2, "EXP-B", "Товар Б")])
+    db.executemany(
+        "INSERT INTO marketplace_accounts VALUES (?, ?, ?)",
+        [(1, "Ozon", "ozon-demo"), (2, "Wildberries", "wb-demo")],
+    )
+    db.executemany(
+        "INSERT INTO marketplace_skus (account_id, product_id, external_sku) VALUES (?, ?, ?)",
+        [(1, 1, "OZ-101"), (1, 2, "OZ-102"), (2, 1, "WB-901"), (2, 2, "WB-902")],
+    )
+    for product, day, quantity, unit_cost in [
+        (1, "2026-12-01", 1, 80_000),
+        (1, "2026-12-03", 3, 100_000),
+        (2, "2026-12-04", 5, 60_000),
+    ]:
+        insert_receipt(db, product, day, quantity, unit_cost)
+    for product, platform, day, quantity, unit_price, expenses in [
+        (1, "Ozon", "2026-12-05", 2, 150_000, (30_000, 10_000, 15_000)),
+        (1, "Wildberries", "2026-12-06", 1, 150_000, (15_000, 5_000, 10_000)),
+        (2, "Ozon", "2026-12-07", 2, 120_000, (24_000, 12_000, 8_000)),
+    ]:
+        insert_sale(db, product, platform, day, quantity, unit_price, expenses)
+    for product_id in (1, 2):
+        rebuild_fifo(db, product_id)
+
+
+def seed_extended_demo(db):
+    accounts = {
+        row["platform"]: row["id"]
+        for row in db.execute(
+            """SELECT id, platform FROM marketplace_accounts
+               WHERE (platform = 'Ozon' AND external_account_id = 'ozon-demo')
+                  OR (platform = 'Wildberries' AND external_account_id = 'wb-demo')"""
         )
+    }
+    if accounts.keys() != {"Ozon", "Wildberries"}:
+        return
+    examples = [
+        ("EXP-THERMOS", "Термос",
+         [("2027-01-05", "2026-12-08", 3, 80_000), ("2027-01-19", "2026-12-09", 4, 95_000)],
+         [("Ozon", "2027-01-22", "2026-12-10", 4, 150_000, (45_000, 15_000, 10_000)),
+          ("Wildberries", "2027-02-05", "2026-12-11", 2, 145_000, (24_000, 8_000, 6_000))]),
+        ("EXP-LAMP", "Настольная лампа",
+         [("2027-01-26", "2026-12-10", 2, 120_000), ("2027-02-08", "2026-12-12", 3, 150_000)],
+         [("Wildberries", "2027-02-10", "2026-12-13", 3, 210_000, (50_000, 15_000, 12_000)),
+          ("Ozon", "2027-03-12", "2026-12-16", 1, 180_000, (20_000, 9_000, 5_000))]),
+        ("EXP-ORGANIZER", "Органайзер",
+         [("2027-02-18", "2026-12-13", 5, 35_000), ("2027-03-02", "2026-12-14", 3, 42_500)],
+         [("Ozon", "2027-03-10", "2026-12-15", 6, 70_000, (28_000, 12_000, 9_000)),
+          ("Wildberries", "2027-03-18", "2026-12-17", 2, 68_000, (14_000, 7_000, 3_000))]),
+    ]
+    for sku, name, receipts, sales in examples:
+        existing = db.execute("SELECT id FROM products WHERE sku = ?", (sku,)).fetchone()
+        if existing:
+            move_demo_entries(db, existing["id"], accounts, receipts, sales)
+            continue
+        product_id = db.execute("INSERT INTO products (sku, name) VALUES (?, ?)", (sku, name)).lastrowid
         db.executemany(
             "INSERT INTO marketplace_skus (account_id, product_id, external_sku) VALUES (?, ?, ?)",
-            [(1, 1, "OZ-101"), (1, 2, "OZ-102"), (2, 1, "WB-901"), (2, 2, "WB-902")],
+            [(account_id, product_id, f"{platform}-{sku}") for platform, account_id in accounts.items()],
         )
-        for product, day, quantity, unit_cost in [
-            (1, "2026-12-01", 1, 80_000),
-            (1, "2026-12-03", 3, 100_000),
-            (2, "2026-12-04", 5, 60_000),
-        ]:
-            insert_receipt(db, product, day, quantity, unit_cost)
-        for product, platform, day, quantity, unit_price, expenses in [
-            (1, "Ozon", "2026-12-05", 2, 150_000, (30_000, 10_000, 15_000)),
-            (1, "Wildberries", "2026-12-06", 1, 150_000, (15_000, 5_000, 10_000)),
-            (2, "Ozon", "2026-12-07", 2, 120_000, (24_000, 12_000, 8_000)),
-        ]:
-            insert_sale(db, product, platform, day, quantity, unit_price, expenses)
-        for product_id in (1, 2):
-            rebuild_fifo(db, product_id)
+        for _, day, quantity, unit_cost in receipts:
+            insert_receipt(db, product_id, day, quantity, unit_cost)
+        for platform, _, day, quantity, unit_price, expenses in sales:
+            insert_sale(db, product_id, platform, day, quantity, unit_price, expenses)
+        rebuild_fifo(db, product_id)
+
+
+def move_demo_entries(db, product_id, accounts, receipts, sales):
+    changed = False
+    for previous, day, quantity, cost in receipts:
+        receipt = db.execute(
+            """SELECT id FROM receipt_lines
+               WHERE product_id = ? AND received_at = ? AND quantity = ? AND unit_cost = ?
+               ORDER BY id LIMIT 1""",
+            (product_id, previous, quantity, cost),
+        ).fetchone()
+        if receipt:
+            db.execute("UPDATE receipt_lines SET received_at = ? WHERE id = ?", (day, receipt["id"]))
+            db.execute("UPDATE inventory_lots SET available_at = ? WHERE receipt_line_id = ?", (day, receipt["id"]))
+            changed = True
+    for platform, previous, day, quantity, price, _ in sales:
+        sale = db.execute(
+            """SELECT s.id FROM sale_lines s JOIN marketplace_skus sku ON sku.id = s.marketplace_sku_id
+               WHERE sku.product_id = ? AND sku.account_id = ?
+                 AND s.sold_at = ? AND s.quantity = ? AND s.unit_price = ?
+               ORDER BY s.id LIMIT 1""",
+            (product_id, accounts[platform], previous, quantity, price),
+        ).fetchone()
+        if sale:
+            db.execute("UPDATE sale_lines SET sold_at = ? WHERE id = ?", (day, sale["id"]))
+            db.execute("UPDATE financial_operations SET posted_at = ? WHERE sale_line_id = ?", (day, sale["id"]))
+            changed = True
+    if changed:
+        rebuild_fifo(db, product_id)
 
 
 def metrics(sales):

@@ -26,3 +26,25 @@ function updateNavigation() {
 
 window.addEventListener("hashchange", updateNavigation);
 updateNavigation();
+
+const toast = document.querySelector("[data-toast]");
+if (toast) {
+    toast.addEventListener("animationend", () => toast.remove(), { once: true });
+    const url = new URL(window.location.href);
+    url.searchParams.delete("saved");
+    history.replaceState(history.state, "", url);
+}
+
+const themeToggle = document.querySelector("[data-theme-toggle]");
+const themeRoot = document.documentElement;
+themeToggle.setAttribute("aria-pressed", String(themeRoot.dataset.theme === "dark"));
+themeToggle.addEventListener("click", () => {
+    const theme = themeRoot.dataset.theme === "dark" ? "light" : "dark";
+    themeRoot.dataset.theme = theme;
+    themeToggle.setAttribute("aria-pressed", String(theme === "dark"));
+    try {
+        localStorage.setItem("expim-theme", theme);
+    } catch {
+        // Переключение работает и без сохранения выбора.
+    }
+});
