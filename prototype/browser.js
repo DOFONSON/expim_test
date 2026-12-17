@@ -1,6 +1,5 @@
 const status = document.getElementById("demo-status");
 const files = [
-    "app/__init__.py",
     "app/store.py",
     "app/web.py",
     "app/table_views.py",
