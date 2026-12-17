@@ -4,12 +4,46 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Обзор · EXPIM</title>
+    <script>
+        try {
+            if (localStorage.getItem("expim-theme") === "dark") {
+                document.documentElement.dataset.theme = "dark";
+            }
+        } catch {
+            // Хранилище может быть отключено настройками браузера.
+        }
+    </script>
     <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}">
     <script defer src="{{ url_for('static', path='dashboard.js') }}"></script>
 </head>
 {% macro icon(name) -%}
     <svg class="icon" aria-hidden="true"><use href="#{{ name }}"></use></svg>
 {%- endmacro %}
+{% macro table_search(section, title) %}
+    {% set search_key = section ~ "_q" %}
+    <form class="table-search" action="{{ url_for('index') }}#{{ section }}" method="get" role="search" aria-label="{{ title }}">
+        {% for key, value in period.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+        {% for key, value in table_params.items() if key != search_key %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+        <input type="search" name="{{ search_key }}" value="{{ tables[section].search }}" placeholder="Название товара" aria-label="Название товара" maxlength="100">
+        <button class="button secondary" type="submit">Найти</button>
+        {% if tables[section].search %}
+            <a class="text-link" href="{{ tables[section].reset_url }}">Сбросить</a>
+        {% endif %}
+    </form>
+{% endmacro %}
+{% macro sort_link(header) %}
+    <a class="sort-link" href="{{ header.url }}">
+        {{ header.label }}
+        <span aria-hidden="true">{{ "↑" if header.direction == "ascending" else "↓" if header.direction == "descending" else "↕" }}</span>
+    </a>
+{% endmacro %}
+{% macro table_headers(table) %}
+    <thead><tr>
+        {% for header in table.headers.values() %}
+            <th scope="col"{% if header.direction %} aria-sort="{{ header.direction }}"{% endif %}>{{ sort_link(header) }}</th>
+        {% endfor %}
+    </tr></thead>
+{% endmacro %}
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="brand" viewBox="0 0 24 24"><path d="M4 13.5h5.5V20H4zM10 9.5h5.5V20H10zM16 4h5.5v16H16z" fill="currentColor" stroke="none"/></symbol>
@@ -21,6 +55,8 @@
     <symbol id="plus-icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="arrow-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="close-icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="moon-icon" viewBox="0 0 24 24"><path d="M20 15.1A8.5 8.5 0 0 1 8.9 4a8.5 8.5 0 1 0 11.1 11.1Z"/></symbol>
+    <symbol id="sun-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
 </svg>
 
 <aside class="sidebar">
@@ -32,7 +68,6 @@
         <a href="#receipts">{{ icon("receipt-icon") }}Поступления</a>
         <a href="#stock">{{ icon("stock-icon") }}Остатки</a>
     </nav>
-    <span class="sidebar-footer"><span></span>Локальная база</span>
 </aside>
 
 <main id="overview">
@@ -42,22 +77,24 @@
             <p>Управленческий отчёт · Ozon и Wildberries</p>
         </div>
         <div class="page-actions">
+            <button type="button" class="button secondary theme-toggle" aria-label="Тёмная тема" aria-pressed="false" title="Переключить тему" data-theme-toggle>
+                <span class="theme-moon">{{ icon("moon-icon") }}</span>
+                <span class="theme-sun">{{ icon("sun-icon") }}</span>
+            </button>
             <button type="button" class="button secondary" data-open="receipt-dialog">{{ icon("plus-icon") }} Поступление</button>
             <button type="button" class="button primary" data-open="sale-dialog">{{ icon("plus-icon") }} Продажа</button>
         </div>
     </header>
 
-    <form class="period-filter" action="/" method="get">
+    <form class="period-filter" action="{{ url_for('index') }}" method="get">
+        {% for key, value in table_params.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
         <strong>Период отчёта</strong>
         <label><span>С</span><input type="date" name="start" value="{{ period.start }}" aria-label="Начало периода" required></label>
         <label><span>по</span><input type="date" name="end" value="{{ period.end }}" aria-label="Конец периода" required></label>
         <button class="button secondary" type="submit">Применить</button>
-        <a class="text-link" href="/">Весь период</a>
+        <a class="text-link" href="{{ all_periods_url }}">Весь период</a>
     </form>
 
-    {% if saved in ["receipt", "sale"] %}
-        <p class="notice success" role="status">{{ "Поступление добавлено" if saved == "receipt" else "Продажа добавлена" }}. Отчёт пересчитан.</p>
-    {% endif %}
     {% if error and not entry %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
 
     <section class="kpis" aria-label="Ключевые показатели">
@@ -119,41 +156,51 @@
         </section>
     </div>
 
-    {% for section_id, title, source, first_column in [
-        ("products", "Эффективность товаров", by_product, "Товар"),
-        ("platform-finance", "Финансы по площадкам", by_platform, "Площадка"),
+    {% for section_id, title in [
+        ("products", "Эффективность товаров"),
+        ("platform-finance", "Финансы по площадкам"),
     ] %}
+        {% set table = tables[section_id] %}
         <section class="panel data-panel" id="{{ section_id }}">
             <div class="panel-heading"><h2>{{ title }}</h2><a class="text-link" href="#sales">К продажам {{ icon("arrow-icon") }}</a></div>
-            {% if source %}
-                <div class="table-wrap">
+            {% if section_id == "products" %}{{ table_search(section_id, title) }}{% endif %}
+            {% if table.rows %}
+                <div class="table-wrap table-scroll" tabindex="0" role="region" aria-label="{{ title }}">
                     <table>
-                        <thead><tr><th>{{ first_column }}</th><th>Выручка</th><th>FIFO</th><th>Комиссия</th><th>Логистика</th><th>Реклама</th><th>Расходы</th><th>Прибыль</th><th>Маржа</th></tr></thead>
+                        {{ table_headers(table) }}
                         <tbody>
-                        {% for row in source %}
+                        {% for row in table.rows %}
                             <tr><th scope="row">{{ row.name }}</th><td>{{ row.revenue | money }}</td><td>{{ row.cogs | money }}</td><td>{{ row.commission | money }}</td><td>{{ row.logistics | money }}</td><td>{{ row.advertising | money }}</td><td>{{ row.expenses | money }}</td><td class="{{ 'negative' if row.profit < 0 else 'emphasis' }}">{{ row.profit | money }}</td><td>{{ row.margin | percent }}</td></tr>
                         {% endfor %}
                         </tbody>
                     </table>
                 </div>
             {% else %}
-                <p class="empty">За этот период продаж нет.</p>
+                <p class="empty">{{ "По названию ничего не найдено." if table.search else "За этот период продаж нет." }}</p>
             {% endif %}
         </section>
     {% endfor %}
 
     <section class="panel data-panel" id="sales">
         <div class="panel-heading"><h2>Продажи</h2><span class="muted">Расчёт по каждой операции</span></div>
-        {% if sales %}
-            <div class="sale-list">
-                {% for sale in sales %}
+        {% set table = tables.sales %}
+        {{ table_search("sales", "Продажи") }}
+        {% if table.rows %}
+            <div class="sale-list" tabindex="0" role="region" aria-label="Список продаж">
+                <div class="sale-columns" role="group" aria-label="Сортировка продаж">
+                    <span>{{ sort_link(table.headers.product) }} {{ sort_link(table.headers.sold_at) }}</span>
+                    {% for key in ["quantity", "revenue", "cogs", "profit"] %}
+                        <span>{{ sort_link(table.headers[key]) }}</span>
+                    {% endfor %}
+                </div>
+                {% for sale in table.rows %}
                     <details>
                         <summary>
                             <span class="sale-name"><strong>{{ sale.product }}</strong><small>{{ sale.sold_at | day_label }} · {{ sale.platform }}</small></span>
-                            <span><small>Кол-во</small>{{ sale.quantity }} шт.</span>
-                            <span><small>Выручка</small>{{ sale.revenue | money }}</span>
-                            <span><small>FIFO</small>{{ sale.cogs | money }}</span>
-                            <span><small>Прибыль</small><b class="{{ 'negative' if sale.profit < 0 else '' }}">{{ sale.profit | money }}</b></span>
+                            <span>{{ sale.quantity }} шт.</span>
+                            <span>{{ sale.revenue | money }}</span>
+                            <span>{{ sale.cogs | money }}</span>
+                            <span><b class="{{ 'negative' if sale.profit < 0 else '' }}">{{ sale.profit | money }}</b></span>
                             {{ icon("arrow-icon") }}
                         </summary>
                         <div class="sale-detail">
@@ -184,40 +231,48 @@
                 {% endfor %}
             </div>
         {% else %}
-            <p class="empty">За этот период продаж нет.</p>
+            <p class="empty">{{ "По названию ничего не найдено." if table.search else "За этот период продаж нет." }}</p>
         {% endif %}
     </section>
 
     <section class="panel data-panel" id="receipts">
         <div class="panel-heading"><h2>Поступления</h2><button class="button secondary" type="button" data-open="receipt-dialog">{{ icon("plus-icon") }} Поступление</button></div>
-        {% if receipts %}
-            <div class="table-wrap">
+        {% set table = tables.receipts %}
+        {{ table_search("receipts", "Поступления") }}
+        {% if table.rows %}
+            <div class="table-wrap table-scroll" tabindex="0" role="region" aria-label="Список поступлений">
                 <table>
-                    <thead><tr><th>Товар</th><th>Партия</th><th>Дата</th><th>Кол-во</th><th>Цена закупки</th><th>Сумма</th></tr></thead>
+                    {{ table_headers(table) }}
                     <tbody>
-                    {% for row in receipts %}
+                    {% for row in table.rows %}
                         <tr><th scope="row">{{ row.product }}</th><td>№{{ row.id }}</td><td>{{ row.received_at | day_label }}</td><td>{{ row.quantity }} шт.</td><td>{{ row.unit_cost | money }}</td><td>{{ (row.quantity * row.unit_cost) | money }}</td></tr>
                     {% endfor %}
                     </tbody>
                 </table>
             </div>
         {% else %}
-            <p class="empty">За этот период поступлений нет.</p>
+            <p class="empty">{{ "По названию ничего не найдено." if table.search else "За этот период поступлений нет." }}</p>
         {% endif %}
     </section>
 
     <section class="panel data-panel" id="stock">
         <div class="panel-heading"><h2>Остатки</h2><span class="muted">На {{ period.end | day_label }} · общий склад</span></div>
-        <div class="table-wrap">
-            <table>
-                <thead><tr><th>Товар</th><th>SKU</th><th>Кол-во</th><th>Стоимость по FIFO</th></tr></thead>
-                <tbody>
-                {% for row in stock %}
-                    <tr><th scope="row">{{ row.product }}</th><td>{{ row.sku }}</td><td>{{ row.quantity }} шт.</td><td>{{ row.cost | money }}</td></tr>
-                {% endfor %}
-                </tbody>
-            </table>
-        </div>
+        {% set table = tables.stock %}
+        {{ table_search("stock", "Остатки") }}
+        {% if table.rows %}
+            <div class="table-wrap table-scroll" tabindex="0" role="region" aria-label="Список остатков">
+                <table>
+                    {{ table_headers(table) }}
+                    <tbody>
+                    {% for row in table.rows %}
+                        <tr><th scope="row">{{ row.product }}</th><td>{{ row.sku }}</td><td>{{ row.quantity }} шт.</td><td>{{ row.cost | money }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty">По названию ничего не найдено.</p>
+        {% endif %}
     </section>
 </main>
 
@@ -228,7 +283,7 @@
             <h2 id="{{ kind }}-title">{{ title }}</h2>
             <button type="button" class="icon-button" data-close aria-label="Закрыть">{{ icon("close-icon") }}</button>
         </div>
-        <form action="/entries/{{ kind }}" method="post">
+        <form action="{{ url_for('add_entry', kind=kind).include_query_params(**table_params) }}" method="post">
             <input type="hidden" name="start" value="{{ period.start }}">
             <input type="hidden" name="end" value="{{ period.end }}">
             {% if entry == kind %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
@@ -240,7 +295,7 @@
                         {% endfor %}
                     </select>
                 </label>
-                <label>Дата<input type="date" name="day" value="{{ values.get('day', period.end) }}" required></label>
+                <label>Дата<input type="date" name="day" value="{{ values.get('day', default_operation_date) }}" max="{{ max_operation_date }}" required></label>
                 <label>Количество<input type="number" name="quantity" min="1" max="1000000" step="1" value="{{ values.get('quantity', '1') }}" required></label>
                 <label>{{ "Цена закупки, ₽" if kind == "receipt" else "Цена продажи, ₽" }}<input type="text" name="unit_amount" inputmode="decimal" value="{{ values.get('unit_amount', '') }}" placeholder="0,00" required></label>
                 {% if kind == "sale" %}
@@ -268,5 +323,8 @@
         </form>
     </dialog>
 {% endfor %}
+{% if saved in ["receipt", "sale"] %}
+    <p class="toast" role="status" data-toast>{{ "Поступление добавлено" if saved == "receipt" else "Продажа добавлена" }}. Отчёт пересчитан.</p>
+{% endif %}
 </body>
 </html>

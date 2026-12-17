@@ -65,3 +65,17 @@ CREATE INDEX IF NOT EXISTS lots_by_product ON inventory_lots (product_id, availa
 CREATE INDEX IF NOT EXISTS sales_by_day ON sale_lines (sold_at, id);
 CREATE INDEX IF NOT EXISTS allocations_by_lot ON fifo_allocations (lot_id);
 CREATE INDEX IF NOT EXISTS finance_by_sale ON financial_operations (sale_line_id, posted_at);
+
+CREATE TRIGGER IF NOT EXISTS receipts_reject_future_dates
+BEFORE INSERT ON receipt_lines
+WHEN NEW.received_at > date('now', 'localtime')
+BEGIN
+    SELECT RAISE(ABORT, 'Receipt date cannot be later than today');
+END;
+
+CREATE TRIGGER IF NOT EXISTS sales_reject_future_dates
+BEFORE INSERT ON sale_lines
+WHEN NEW.sold_at > date('now', 'localtime')
+BEGIN
+    SELECT RAISE(ABORT, 'Sale date cannot be later than today');
+END;
