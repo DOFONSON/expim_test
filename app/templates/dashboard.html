@@ -32,7 +32,7 @@
     </form>
 {% endmacro %}
 {% macro sort_link(header) %}
-    <a class="sort-link" href="{{ header.url }}">
+    <a class="sort-link" href="{{ header.url }}" data-sort-column="{{ header.label }}">
         {{ header.label }}
         <span aria-hidden="true">{{ "↑" if header.direction == "ascending" else "↓" if header.direction == "descending" else "↕" }}</span>
     </a>
