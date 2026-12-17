@@ -283,7 +283,7 @@
             <h2 id="{{ kind }}-title">{{ title }}</h2>
             <button type="button" class="icon-button" data-close aria-label="Закрыть">{{ icon("close-icon") }}</button>
         </div>
-        <form action="{{ url_for('add_entry', kind=kind).include_query_params(**table_params) }}" method="post">
+        <form action="{{ url_for('add_entry', kind=kind).include_query_params(**table_params) }}" method="post" data-operation="{{ kind }}">
             <input type="hidden" name="start" value="{{ period.start }}">
             <input type="hidden" name="end" value="{{ period.end }}">
             {% if entry == kind %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
